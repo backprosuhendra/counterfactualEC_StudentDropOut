@@ -111,7 +111,23 @@ if len(ok) == 0:
     st.warning("Tidak ada instance kelas 1 yang diprediksi dengan benar.")
     st.stop()
 
-i = int(ok[np.abs(proba_test[ok, 1] - 0.88).argmin()])
+default_index = int(np.abs(proba_test[ok, 1] - 0.88).argmin())
+with tab3:
+    i = st.selectbox(
+        "Select x0 (correctly predicted Enrolled student)",
+        options=ok.tolist(),
+        index=default_index,
+        format_func=lambda pos: (
+            f"Dataset row {X_test.index[pos]} | "
+            f"P(Enrolled) = {proba_test[pos, 1]:.3f}"
+        ),
+        key="selected_x0_position"
+    )
+
+x0_id = int(X_test.index[i])
+if "results_by_x0" not in st.session_state:
+    st.session_state["results_by_x0"] = {}
+instance_results = st.session_state["results_by_x0"].setdefault(x0_id, {})
 
 x0 = X_test.iloc[i]
 pred_c = int(proba_test[i].argmax())
@@ -466,6 +482,20 @@ immutable_features = [
     "Mother's occupation",
     "Father's occupation"
 ]
+with tab3:
+    with st.expander("Immutable feature matches for all x0 candidates"):
+        train_counts = X_train.groupby(immutable_features, dropna=False).size()
+        x0_check = X_test.iloc[ok][immutable_features].join(
+            train_counts.rename("immutable_matches"), on=immutable_features
+        )
+        x0_check["immutable_matches"] = x0_check["immutable_matches"].fillna(0).astype(int)
+        x0_check["dataset_row"] = x0_check.index
+        x0_check["selected_x0"] = x0_check.index == x0_id
+        n_matched = int((x0_check["immutable_matches"] > 0).sum())
+        st.write(f"x0 candidates with at least one immutable match: {n_matched}/{len(x0_check)}")
+        st.dataframe(x0_check[["dataset_row", "selected_x0", "immutable_matches"]]
+                     .sort_values("immutable_matches", ascending=False), hide_index=True)
+
 increase_Feature = [
     "Curricular units 1st sem (approved)",
     "Curricular units 2nd sem (approved)"
@@ -512,10 +542,6 @@ grade_cols = [
 grades = X_train[grade_cols].to_numpy(dtype=float)
 fractional = ~np.isclose(grades, np.rint(grades), atol=1e-8, rtol=0)
 
-st.write({
-    "Profil training dengan minimal satu nilai semester pecahan":
-        int(fractional.any(axis=1).sum())
-})
 actionable_features = np.array([feature not in immutable_features for feature in ec_features], dtype=bool)
 increaseFeature = np.array([feature in increase_Feature for feature in ec_features], dtype=bool)
 decreaseFeature = np.array([feature in decrease_Feature for feature in ec_features], dtype=bool)
@@ -903,127 +929,117 @@ class CounterfactualProblem(Problem):
             (~metrics["domain_valid"]).astype(float)
         ])
 
-def feasiblePath(
-    pareto_df, G, X_train, domain, preprocessing,
-    knn, k, mean_knn_distances, tau
-):
-    # Kandidat akhir harus mencapai kelas target dan memenuhi constraint.
-    eligible = (
-        pareto_df["validity"]
-        & pareto_df["domain_valid"]
-        & pareto_df["plausible"]
-    )
-    columns = [
-        "candidate", "target_loss", "target_probability",
-        "proximity", "sparsity"
-    ]
+def feasiblePath(pareto_df, X_train, domain, preprocessing, k,
+                 mean_knn_distances, tau, max_edge_distance):
+    eligible = pareto_df[["validity", "domain_valid", "plausible"]].all(axis=1)
+    columns = ["candidate", "target_probability", "target_loss", "proximity", "sparsity"]
     ranking = pareto_df.loc[eligible, columns].copy()
-    ranking["graph_distance"] = np.nan
     ranking["has_feasible_path"] = False
     ranking["feasible_path_cost"] = np.nan
+    ranking["n_steps"] = pd.Series(pd.NA, index=ranking.index, dtype="Int64")
     ranking["feasible_path"] = ""
 
     train = X_train.loc[:, domain.names].to_numpy(dtype=float)
-    same_immutable = np.all(
-        np.isclose(
-            train[:, ~domain.mutable],
-            domain.x0[~domain.mutable],
-            atol=1e-8,
-            rtol=0,
-        ),
-        axis=1,
-    )
-    domain_ok = domain.is_valid(train)
-    density_ok = np.asarray(mean_knn_distances) <= tau
-    valid_train = domain_ok & density_ok
-
-    first_neighbors = np.asarray(list(G.neighbors("x0")), dtype=int)
-
-    st.write({
-        "k yang digunakan": int(k),
-        "Total profil training": len(train),
-        "Cocok pada semua fitur immutable": int(same_immutable.sum()),
-        "Lolos seluruh aturan domain terhadap x0": int(domain_ok.sum()),
-        "Lolos domain dan plausibility": int(valid_train.sum()),
-        "Tetangga langsung x0 pada G": len(first_neighbors),
-        "Tetangga langsung yang lolos langkah pertama":
-            int(valid_train[first_neighbors].sum()),
-    })
+    valid_train = domain.is_valid(train) & (np.asarray(mean_knn_distances) <= tau)
+    nodes = np.flatnonzero(valid_train)
+    graph = nx.DiGraph()
+    graph.add_node("x0")
+    graph.add_nodes_from(ranking["candidate"])
+    graph.add_nodes_from(nodes)
 
     def allowed_step(start, end):
         delta = end - start
-        return (
-            np.all(delta[domain.increase] >= -1e-8)
-            and np.all(delta[domain.decrease] <= 1e-8)
+        return (np.all(delta[domain.increase] >= -1e-8)
+                and np.all(delta[domain.decrease] <= 1e-8))
+
+    nearest_distance = None
+    if len(nodes):
+        profiles = X_train.iloc[nodes].loc[:, domain.names]
+        local_knn = NearestNeighbors(metric="euclidean")
+        local_knn.fit(preprocessing.transform(profiles))
+        n_neighbors = min(k, len(nodes))
+
+        x0_frame = pd.DataFrame([domain.x0], columns=domain.names)
+        distances, indices = local_knn.kneighbors(
+            preprocessing.transform(x0_frame), n_neighbors=n_neighbors
+        )
+        nearest_distance = float(distances[0, 0])
+        for distance, pos in zip(distances[0], indices[0]):
+            node = int(nodes[pos])
+            if distance <= max_edge_distance and allowed_step(domain.x0, train[node]):
+                graph.add_edge("x0", node, weight=float(distance))
+
+        if len(nodes) > 1:
+            # X=None excludes the query row from its own training neighbors.
+            distances, indices = local_knn.kneighbors(
+                n_neighbors=min(k, len(nodes) - 1)
+            )
+            for pos, node in enumerate(nodes):
+                for distance, other_pos in zip(distances[pos], indices[pos]):
+                    other = nodes[other_pos]
+                    if distance > max_edge_distance:
+                        continue
+                    if allowed_step(train[node], train[other]):
+                        graph.add_edge(node, other, weight=float(distance))
+                    if allowed_step(train[other], train[node]):
+                        graph.add_edge(other, node, weight=float(distance))
+
+        # Each candidate only receives incoming edges from training profiles.
+        for idx in ranking.index:
+            cf_frame = pareto_df.loc[[idx], domain.names]
+            cf = cf_frame.to_numpy(dtype=float)[0]
+            distances, indices = local_knn.kneighbors(
+                preprocessing.transform(cf_frame), n_neighbors=n_neighbors
+            )
+            for distance, pos in zip(distances[0], indices[0]):
+                node = int(nodes[pos])
+                if distance <= max_edge_distance and allowed_step(train[node], cf):
+                    graph.add_edge(node, ranking.at[idx, "candidate"], weight=float(distance))
+
+    costs, paths = nx.single_source_dijkstra(graph, "x0", weight="weight")
+    if len(nodes) == 1 and nodes[0] in costs and not ranking.empty:
+        node = int(nodes[0])
+        cf_frame = pareto_df.loc[ranking.index, domain.names]
+
+        distances, _ = local_knn.kneighbors(
+            preprocessing.transform(cf_frame), n_neighbors=1
+        )
+        delta = cf_frame.to_numpy(dtype=float) - train[node]
+        wrong_direction = (
+            (domain.increase & (delta < -1e-8))
+            | (domain.decrease & (delta > 1e-8))
         )
 
-    # Graf berarah untuk memeriksa constraint pada setiap transisi.
-    constrained_graph = nx.DiGraph()
-    constrained_graph.add_node("x0")
+        checks = ranking[["candidate"]].copy()
+        checks["via node"] = node
+        checks["distance node to cf"] = distances[:, 0]
+        checks["distance ok"] = distances[:, 0] <= max_edge_distance
+        checks["direction ok"] = ~wrong_direction.any(axis=1)
 
-    for a, b, edge in G.edges(data=True):
-        if a == "x0" or b == "x0":
-            node = b if a == "x0" else a
-            if valid_train[node] and allowed_step(domain.x0, train[node]):
-                constrained_graph.add_edge("x0", node, weight=edge["weight"])
-            continue
-
-        if not (valid_train[a] and valid_train[b]):
-            continue
-
-        if allowed_step(train[a], train[b]):
-            constrained_graph.add_edge(a, b, weight=edge["weight"])
-        if allowed_step(train[b], train[a]):
-            constrained_graph.add_edge(b, a, weight=edge["weight"])
-
-    # Sekali pada graf asli untuk ranking.
-    graph_costs = nx.single_source_dijkstra_path_length(
-        G, "x0", weight="weight"
-    )
-
-    # Sekali pada graf berarah untuk memeriksa keberadaan jalur feasible.
-    feasible_costs, feasible_paths = nx.single_source_dijkstra(
-        constrained_graph, "x0", weight="weight"
-    )
-
-    for idx in ranking.index:
-        cf_frame = pareto_df.loc[[idx], domain.names]
-        cf = cf_frame.to_numpy(dtype=float)[0]
-        distances, neighbors = knn.kneighbors(
-            preprocessing.transform(cf_frame), n_neighbors=k
-        )
-
-        graph_options = []
-        feasible_options = []
-
-        # Kedua perhitungan memakai tetangga dan jarak terakhir yang sama.
-        for node, distance in zip(neighbors[0], distances[0]):
-            node = int(node)
-            distance = float(distance)
-
-            if node in graph_costs:
-                graph_options.append(graph_costs[node] + distance)
-
-            if node in feasible_costs and allowed_step(train[node], cf):
-                feasible_options.append((feasible_costs[node] + distance, node))
-
-        if graph_options:
-            ranking.at[idx, "graph_distance"] = min(graph_options)
-
-        if feasible_options:
-            cost, last_node = min(feasible_options)
-            path = [*feasible_paths[last_node], ranking.at[idx, "candidate"]]
-
+        names = np.asarray(domain.names)
+        checks["direction violated"] = [
+            ", ".join(names[mask]) for mask in wrong_direction
+        ]
+        st.dataframe(checks, hide_index=True)
+    for idx, candidate in ranking["candidate"].items():
+        if candidate in paths:
+            path = paths[candidate]
             ranking.at[idx, "has_feasible_path"] = True
-            ranking.at[idx, "feasible_path_cost"] = cost
+            ranking.at[idx, "feasible_path_cost"] = costs[candidate]
+            ranking.at[idx, "n_steps"] = len(path) - 1
             ranking.at[idx, "feasible_path"] = " → ".join(map(str, path))
 
-    ranking["graph_distance_rank"] = (
-        ranking["graph_distance"].rank(method="min").astype("Int64")
-    )
-    return ranking.sort_values(
-        ["graph_distance_rank", "candidate"], na_position="last"
-    ).reset_index(drop=True)
+    ranking["rank"] = ranking["feasible_path_cost"].rank(method="min").astype("Int64")
+    st.write({
+        "Eligible training profiles": len(nodes),
+        "Maximum edge distance": float(max_edge_distance),
+        "Distance from x0 to nearest eligible profile": nearest_distance,
+        "Allowed first steps": graph.out_degree("x0"),
+        "Reachable training profiles": sum(node in costs for node in nodes),
+    })
+    return ranking.sort_values(["rank", "candidate"], na_position="last").reset_index(drop=True)
+
+
 class EvolutionHistory(Callback):
     def __init__(self):
         super().__init__()
@@ -1045,6 +1061,7 @@ with tab4:
     # arr_popSize = []
     # arr_CrossOverProb = []
     # arr_PertubationScale = []
+    st.caption(f"Selected x0: dataset row {x0_id}")
     st.subheader("NSGA-II parameters")
     with st.form("nsga2_parameters"):
         target_class = st.selectbox(
@@ -1056,8 +1073,8 @@ with tab4:
         n_generations = st.number_input("Generations",min_value=1,max_value=1000,value=100,step=10)
         crossover_probabilities = st.selectbox("Crossover probability",options=[0.3,0.5,0.7,0.9])
         perturbation_scale = st.selectbox("Pertubation Scale",options=[0.01,0.05,0.1,0.5])
-        # seed = st.number_input("Random seed",min_value=0, value=42, step=1)
-        run_seed = int(np.random.default_rng().integers(0, 2**32 - 1))
+        seed = st.number_input("Random seed",min_value=0, value=42, step=1)
+        # run_seed = int(np.random.default_rng().integers(0, 2**32 - 1))
         col1,col2 = st.columns([1,10])
         run_nsga2 = col1.form_submit_button("Run NSGA-II")
         run_nsga2_30seed = col2.form_submit_button("Run NSGA-II with 30 different seeds")
@@ -1071,20 +1088,20 @@ with tab4:
         "Mutation Probability": mutation_probabilities
     }),use_container_width=True)
     objective_names = ["target_loss","proximity","sparsity"]
-    if "arr_popSize"not in st.session_state:
-        st.session_state["arr_popSize"] = []
-    if "arr_crossoverProb"not in st.session_state:
-        st.session_state["arr_crossoverProb"] = []
-    if "arr_pertubationScale"not in st.session_state:
-        st.session_state["arr_pertubationScale"] = []
-    if "valid_front"not in st.session_state:
-        st.session_state["valid_front"] = []
-    if "arr_hv"not in st.session_state:
-        st.session_state["arr_hv"] = []
-    if "time_second"not in st.session_state:
-        st.session_state["time_second"] = []
-    if "experiment_runs" not in st.session_state:
-        st.session_state["experiment_runs"] = []
+    if "arr_popSize"not in instance_results:
+        instance_results["arr_popSize"] = []
+    if "arr_crossoverProb"not in instance_results:
+        instance_results["arr_crossoverProb"] = []
+    if "arr_pertubationScale"not in instance_results:
+        instance_results["arr_pertubationScale"] = []
+    if "valid_front"not in instance_results:
+        instance_results["valid_front"] = []
+    if "arr_hv"not in instance_results:
+        instance_results["arr_hv"] = []
+    if "time_second"not in instance_results:
+        instance_results["time_second"] = []
+    if "experiment_runs" not in instance_results:
+        instance_results["experiment_runs"] = []
 
     if run_nsga2:
         
@@ -1093,7 +1110,7 @@ with tab4:
             preprocessing=preprocessing,knn=knn,k=k,tau=tau,X_train=X_train
         )
         sampling = CostumSampling(domain=domain,perturbation_scale=perturbation_scale)
-        population_ = sampling._do(problem,int(pop_size),random_state=np.random.default_rng(run_seed))
+        population_ = sampling._do(problem,int(pop_size),random_state=np.random.default_rng(int(seed)))
         algorithm = NSGA2(
             pop_size=int(pop_size),
             sampling=population_,
@@ -1107,7 +1124,7 @@ with tab4:
         with st.spinner("Running NSGA-II..."):
             result = minimize(
                 problem,algorithm,termination=("n_gen",int(n_generations)),
-                seed=run_seed, callback= EvolutionHistory(), verbose=False
+                seed=seed, callback= EvolutionHistory(), verbose=False
             )
         time_seconds = perf_counter()-start
         final_population = result.pop.get("X")
@@ -1128,7 +1145,7 @@ with tab4:
         ],axis=1)
         pareto_df.insert(0,"candidate",[f"CF_{j+1}" for j in range(len(pareto_df))])
         valid_front = pareto_df[pareto_df["validity"]]
-        st.session_state["nsga2_result_3obj"] = {
+        instance_results["nsga2_result_3obj"] = {
             "initial": population_,
             "final_metrics": final_metrics,
             "pareto_X": pareto_X,
@@ -1152,26 +1169,26 @@ with tab4:
             hypervolume = indicator(vf)
             candidate = valid_front.loc[valid_front["proximity"].idxmax()]
             st.write({
-                "seed": int(run_seed),
+                "seed": int(seed),
                 "candidate": candidate["candidate"],
                 "max_proximity": float(max_proximity),
                 "proximity_ref": float(proximity_ref),
                 "hypervolume": hypervolume,
             })
-        st.session_state["valid_front"].append(vf.copy())
+        instance_results["valid_front"].append(vf.copy())
         
-        st.session_state["arr_hv"].append(hypervolume)
-        st.session_state["arr_popSize"].append(int(pop_size))
-        st.session_state["arr_crossoverProb"].append(crossover_probabilities)
-        st.session_state["arr_pertubationScale"].append(perturbation_scale)
-        st.session_state["time_second"].append(time_seconds)
-    if "nsga2_result_3obj" in st.session_state:
+        instance_results["arr_hv"].append(hypervolume)
+        instance_results["arr_popSize"].append(int(pop_size))
+        instance_results["arr_crossoverProb"].append(crossover_probabilities)
+        instance_results["arr_pertubationScale"].append(perturbation_scale)
+        instance_results["time_second"].append(time_seconds)
+    if "nsga2_result_3obj" in instance_results:
         st.subheader("Initial population")
-        st.dataframe(pd.DataFrame(st.session_state["nsga2_result_3obj"]["initial"],columns=X.columns),use_container_width=True)
+        st.dataframe(pd.DataFrame(instance_results["nsga2_result_3obj"]["initial"],columns=X.columns),use_container_width=True)
 
     if run_nsga2_30seed:
         num_seed = 30
-        experiment_name = (f"Exp{len(st.session_state["experiment_runs"])+1}")
+        experiment_name = f"x0_{x0_id}_Exp{len(instance_results['experiment_runs'])+1}"
         parameters = {
             "populationSize":int(pop_size),
             "generations": int(n_generations),
@@ -1262,7 +1279,7 @@ with tab4:
                     }
                 progress.progress((seed_idx+1)/num_seed)
 
-            st.session_state["experiment_runs"].append({
+            instance_results["experiment_runs"].append({
                 "experiment":experiment_name,
                 "parameters":parameters.copy(),
                 "reference_point":ref_point,
@@ -1272,7 +1289,7 @@ with tab4:
                 "best":best_run
             })
             
-            st.session_state["nsga2_result_3obj"]=best_run
+            instance_results["nsga2_result_3obj"]=best_run
             
             st.success("finish running 30 seeds")
 
@@ -1280,12 +1297,13 @@ with tab4:
             
 
 with tab5:
+    st.caption(f"Selected x0: dataset row {x0_id}")
     
     # st.subheader("Constraint-feasible Pareto front")
-    if "nsga2_result_3obj" not in st.session_state:
+    if "nsga2_result_3obj" not in instance_results:
         st.info("Open Counterfactuals and click Run NSGA-II.")
     else:
-        saved = st.session_state["nsga2_result_3obj"]
+        saved = instance_results["nsga2_result_3obj"]
         pareto_df = saved["pareto_df"]
         final_metrics = saved["final_metrics"]
         st.write("Target:",encoder.inverse_transform([saved["target_class"]])[0])
@@ -1324,30 +1342,23 @@ with tab5:
             plt.close(fig)
             st.subheader("Target-valid subset of the Pareto front")
             st.dataframe(valid_front,use_container_width=True)
-            st.subheader("Ranking of feasible endpoints by graph distance")
-
+            st.subheader("Feasible paths to Pareto candidates")
+            edge_percentile = st.number_input(
+                "Maximum edge distance percentile (training KNN edges)",
+                min_value=1, max_value=100, value=95, step=1
+            )
+            max_edge_distance = np.percentile(distances_train, edge_percentile)
             ranking = feasiblePath(
-            pareto_df, G, X_train, domain, preprocessing,
-            knn, k, mean_knn_distances, tau
-             )
-
-            if ranking.empty:
-                st.info("No Pareto candidate satisfies the endpoint criteria.")
-            else:
-                display_columns = [
-                "graph_distance_rank", "candidate", "graph_distance",
-                "has_feasible_path", "feasible_path_cost", "feasible_path",
-                "target_probability", "target_loss", "proximity", "sparsity"
-             ]
+                pareto_df, X_train, domain, preprocessing, k,
+                mean_knn_distances, tau, max_edge_distance
+            )
+            display_columns = [
+                "rank", "candidate", "has_feasible_path", "feasible_path",
+                "n_steps", "feasible_path_cost", "target_probability",
+                "target_loss", "proximity", "sparsity"
+            ]
             st.dataframe(ranking[display_columns], use_container_width=True)
-
-            total = len(ranking)
-            n_ranked = ranking["graph_distance_rank"].notna().sum()
-            n_feasible = ranking["has_feasible_path"].sum()
-
-            st.write(f"Candidates ranked by graph distance: {n_ranked}/{total}")
-            st.write(f"Candidates with a constraint-respecting path: {n_feasible}/{total}")
-
+            st.write(f"Candidates with a feasible path: {ranking['has_feasible_path'].sum()}/{len(ranking)}")
 
             st.subheader("Feature changes from x0")
             selected_cf = st.selectbox("Candidate",range(len(pareto_df)),
@@ -1362,7 +1373,7 @@ with tab5:
         st.dataframe(saved["history"],use_container_width=True)
 
 with tab6:
-    experiments = st.session_state.get("experiment_runs", [])
+    experiments = instance_results.get("experiment_runs", [])
     results_df = pd.DataFrame([
         row
         for experiment in experiments
@@ -1449,7 +1460,7 @@ with tab6:
 
 
 with tab7:
-    experiments = st.session_state["experiment_runs"]
+    experiments = instance_results["experiment_runs"]
 
     if not experiments:
         st.info("Run an experiment with 30 seeds first.")
