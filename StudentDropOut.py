@@ -130,6 +130,12 @@ if "results_by_x0" not in st.session_state:
 instance_results = st.session_state["results_by_x0"].setdefault(x0_id, {})
 
 x0 = X_test.iloc[i]
+i_lama = int(ok[np.abs(proba_test[ok, 1] - 0.88).argmin()])
+st.write({
+    "Baris x0 pilihan otomatis versi lama": int(X_test.index[i_lama]),
+    "Baris x0 yang sedang dipilih": int(X_test.index[i]),
+    "Mahasiswa yang sama": i_lama == i
+})
 pred_c = int(proba_test[i].argmax())
 print("student feature:\n",x0.to_string())
 print("\n real label:", encoder.inverse_transform([y_test.iloc[i]])[0])
@@ -1162,17 +1168,12 @@ with tab4:
         if valid_front.empty:
             hypervolume = 0.0
         else:   
-            max_proximity = valid_front["proximity"].max()
-            proximity_ref = max_proximity+ max(0.10 * max_proximity, 1e-8)
             ref_point = np.array([1.01,1,36])
             indicator = HV(ref_point=ref_point)
             hypervolume = indicator(vf)
             candidate = valid_front.loc[valid_front["proximity"].idxmax()]
             st.write({
                 "seed": int(seed),
-                "candidate": candidate["candidate"],
-                "max_proximity": float(max_proximity),
-                "proximity_ref": float(proximity_ref),
                 "hypervolume": hypervolume,
             })
         instance_results["valid_front"].append(vf.copy())
@@ -1188,14 +1189,14 @@ with tab4:
 
     if run_nsga2_30seed:
         num_seed = 30
-        experiment_name = f"x0_{x0_id}_Exp{len(instance_results['experiment_runs'])+1}"
+        experiment_name = f"x0: {x0_id}, Exp{len(instance_results['experiment_runs'])+1}"
         parameters = {
             "populationSize":int(pop_size),
             "generations": int(n_generations),
             "crossoverProb":crossover_probabilities,
             "pertubationScale":perturbation_scale,
         }
-        ref_point = np.array([1.01, 1 ,15])
+        ref_point = np.array([1.01, 1 ,36])
         indicator = HV(ref_point=ref_point)
         problem = CounterfactualProblem(
                     model=model,x0=x0.values,target_class=target_class,domain=domain,
@@ -1205,7 +1206,7 @@ with tab4:
         run_rows = []
         best_run = None
         progress = st.progress(0.0)
-        with st.spinner(f"running{experiment_name} with 30 seeds"):
+        with st.spinner(f"running {experiment_name} with 30 seeds"):
             for seed_idx in range(num_seed):
                 population_ = sampling._do(problem,int(pop_size),random_state=np.random.default_rng(seed_idx))
                 algorithm = NSGA2(
@@ -1321,8 +1322,8 @@ with tab5:
                 st.warning("The front contains no target-valid counterfactual in this run.")
             # Non-dominance is computed in all three objectives, not in this 2D projection.
             fig,ax = plt.subplots(figsize=(8,4))
-            points = ax.scatter(pareto_df["proximity"],pareto_df["target_loss"],
-                                c=pareto_df["sparsity"],cmap="viridis",s=50)
+            points = ax.scatter(valid_front["proximity"],valid_front["target_loss"],
+                                c=valid_front["sparsity"],cmap="viridis",s=50)
             fig.colorbar(points,ax=ax,label="Sparsity (changed features)")
             ax.set_xlabel("Gower-MAD proximity")
             ax.set_ylabel("Target loss (1 - target probability)")

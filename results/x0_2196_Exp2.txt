@@ -1,0 +1,7 @@
+Experiment: x0_2196_Exp2
+seed: 22
+HV: 30.533928
+populationSize : 100 
+generations : 100 
+crossoverProb : 0.5 
+pertubationScale : 0.5 
