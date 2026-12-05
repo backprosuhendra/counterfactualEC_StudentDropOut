@@ -1,0 +1,8 @@
+Experiment: x0: 1681, Exp16
+seed: 20
+HV: 28.815452
+target-valid candidate75/82
+populationSize : 30 
+generations : 100 
+crossoverProb : 0.7 
+pertubationScale : 0.5 

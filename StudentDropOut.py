@@ -1331,16 +1331,24 @@ with tab5:
             ax.grid(alpha=0.2)
             st.pyplot(fig)
             plt.close(fig)
-            fig = plt.figure(figsize=(8,4))
-            ax = fig.add_subplot(111,projection="3d")
-            ax.scatter(pareto_df["proximity"],pareto_df["target_loss"],
-                       pareto_df["sparsity"],c=pareto_df["sparsity"],cmap="viridis")
-            ax.set_xlabel("Gower-MAD proximity")
-            ax.set_ylabel("Target loss")
-            ax.set_zlabel("Sparsity")
-            ax.set_title("Three-objective Pareto front")
-            st.pyplot(fig)
-            plt.close(fig)
+            fig = px.scatter_3d(
+                    pareto_df,
+                    x="proximity",
+                    y="target_loss",
+                    z="sparsity",
+                    color="sparsity",
+                    color_continuous_scale="Viridis",
+                    labels={
+                        "proximity": "Gower-MAD proximity",
+                        "target_loss": "Target loss",
+                        "sparsity": "Sparsity",
+                    },
+                    title="Three-objective Pareto front",
+                )
+
+            fig.update_layout(scene_dragmode="orbit")
+
+            st.plotly_chart(fig, use_container_width=True, key="pareto_3d_tab5")
             st.subheader("Target-valid subset of the Pareto front")
             st.dataframe(valid_front,use_container_width=True)
             st.subheader("Feasible paths to Pareto candidates")
@@ -1534,6 +1542,7 @@ with tab7:
                         file.write(f"Experiment: {experiment["experiment"]}\n")
                         file.write(f"seed: {best['seed']}\n")
                         file.write(f"HV: {best['hypervolume']:.6f}\n")
+                        file.write(f"target-valid candidate{len(valid_front)}/{len(pareto_df)}\n")
                         for name, value in best["parameters"].items():
                             file.write(f"{name} : {value} \n")
                 
