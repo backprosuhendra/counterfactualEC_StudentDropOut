@@ -49,6 +49,61 @@ X = predict_students_dropout_and_academic_success.data.features
 y = predict_students_dropout_and_academic_success.data.targets 
 
 y['Target'] = encoder.fit_transform(y['Target'])
+immutable_features = [
+    "Marital Status",
+    "Gender",
+    "Age at enrollment",
+    "Application mode",
+    "Course",
+    "Nacionality",
+    "Mother's qualification",
+    "Father's qualification",
+    "Mother's occupation",
+    "Father's occupation"
+]
+increase_Feature = [
+    "Curricular units 1st sem (approved)",
+    "Curricular units 2nd sem (approved)"
+]
+decrease_Feature = [
+    "Curricular units 1st sem (without evaluations)",
+    "Curricular units 2nd sem (without evaluations)"
+]
+
+continuous_feature = [
+    "Previous qualification (grade)",
+    "Admission grade",
+    "Curricular units 1st sem (grade)",
+    "Curricular units 2nd sem (grade)",
+    "Unemployment rate",
+    "Inflation rate",
+    "GDP",
+]
+grade_cols = [
+    "Curricular units 1st sem (grade)",
+    "Curricular units 2nd sem (grade)",
+]
+categorical_features = [
+    "Marital Status",
+    "Application mode",
+    "Course",
+    "Previous qualification",
+    "Nacionality",
+    "Mother's qualification",
+    "Father's qualification",
+    "Mother's occupation",
+    "Father's occupation"
+]
+binary_features= [
+        "Displaced",
+        "Educational special needs",
+        "Debtor",
+        "Tuition fees up to date",
+        "Gender",
+        "Scholarship holder",
+        "International",
+        "Daytime/evening attendance"
+    ]
 
 for index,label in enumerate(encoder.classes_):
     print(f"{label} = {index}")
@@ -98,28 +153,44 @@ with tab2:
 # print(f"accuracy score{accuracy_score(y_test,predict)}")
 
 
-proba_test = model.predict_proba(X_test)
-# ok = np.where((y_test.values==1)&(proba_test.argmax(1)==1))[0]
-true_labels = y_test.to_numpy().ravel()
 
-ok = np.flatnonzero(
-    (true_labels == 1) &
-    (proba_test.argmax(axis=1) == 1)
-)
-
-if len(ok) == 0:
-    st.warning("Tidak ada instance kelas 1 yang diprediksi dengan benar.")
-    st.stop()
-
-default_index = int(np.abs(proba_test[ok, 1] - 0.88).argmin())
 with tab3:
+    class_ids = model.classes_
+    class_names = encoder.inverse_transform(class_ids).tolist()
+
+    selected_class_name = st.selectbox(
+        "select target class",
+        options=class_names,
+        index=class_names.index("Enrolled")
+    )
+    class_col = class_names.index(selected_class_name)
+    selected_class = class_ids[class_col]
+    proba_test = model.predict_proba(X_test)
+    predictedLabes = class_ids[proba_test.argmax(axis=1)]
+    true_labels = y_test.to_numpy().ravel()
+    ok = np.flatnonzero(
+        (true_labels==selected_class)&(predictedLabes==selected_class)
+    )
+    
+    ##count probability for class enrolled
+    # # ok = np.where((y_test.values==1)&(proba_test.argmax(1)==1))[0]
+    # ok = np.flatnonzero(
+    #     (true_labels == 1) &
+    #     (proba_test.argmax(axis=1) == 1)
+    # )
+
+    if len(ok) == 0:
+        st.warning("Tidak ada instance kelas 1 yang diprediksi dengan benar.")
+        st.stop()
+
+    default_index = int(np.abs(proba_test[ok, 1] - 0.88).argmin())
     i = st.selectbox(
         "Select x0 (correctly predicted Enrolled student)",
         options=ok.tolist(),
         index=default_index,
         format_func=lambda pos: (
             f"Dataset row {X_test.index[pos]} | "
-            f"P(Enrolled) = {proba_test[pos, 1]:.3f}"
+            f"P({selected_class}) = {proba_test[pos, class_col]:.3f}"
         ),
         key="selected_x0_position"
     )
@@ -131,11 +202,7 @@ instance_results = st.session_state["results_by_x0"].setdefault(x0_id, {})
 
 x0 = X_test.iloc[i]
 i_lama = int(ok[np.abs(proba_test[ok, 1] - 0.88).argmin()])
-st.write({
-    "Baris x0 pilihan otomatis versi lama": int(X_test.index[i_lama]),
-    "Baris x0 yang sedang dipilih": int(X_test.index[i]),
-    "Mahasiswa yang sama": i_lama == i
-})
+
 pred_c = int(proba_test[i].argmax())
 print("student feature:\n",x0.to_string())
 print("\n real label:", encoder.inverse_transform([y_test.iloc[i]])[0])
@@ -180,26 +247,7 @@ with tab3:
     }),use_container_width=True)
 
     # X_test_scaled = X_test.copy()
-    categorical_features = [ "Marital Status",
-    "Application mode",
-    "Course",
-    "Previous qualification",
-    "Nacionality",
-    "Mother's qualification",
-    "Father's qualification",
-    "Mother's occupation",
-    "Father's occupation"
-    ]
-    binary_features= [
-        "Displaced",
-        "Educational special needs",
-        "Debtor",
-        "Tuition fees up to date",
-        "Gender",
-        "Scholarship holder",
-        "International",
-        "Daytime/evening attendance"
-        ]
+ 
 
     ec_features = X.columns.tolist()
 
@@ -476,18 +524,7 @@ with tab3:
         use_container_width=True,
     )
 
-immutable_features = [
-    "Marital Status",
-    "Gender",
-    "Age at enrollment",
-    "Application mode",
-    "Course",
-    "Nacionality",
-    "Mother's qualification",
-    "Father's qualification",
-    "Mother's occupation",
-    "Father's occupation"
-]
+
 with tab3:
     with st.expander("Immutable feature matches for all x0 candidates"):
         train_counts = X_train.groupby(immutable_features, dropna=False).size()
@@ -502,49 +539,7 @@ with tab3:
         st.dataframe(x0_check[["dataset_row", "selected_x0", "immutable_matches"]]
                      .sort_values("immutable_matches", ascending=False), hide_index=True)
 
-increase_Feature = [
-    "Curricular units 1st sem (approved)",
-    "Curricular units 2nd sem (approved)"
-]
-decrease_Feature = [
-    "Curricular units 1st sem (without evaluations)",
-    "Curricular units 2nd sem (without evaluations)"
-]
-categorical_features = [
-    "Marital Status",
-    "Application mode",
-    "Course",
-    "Previous qualification",
-    "Nacionality",
-    "Mother's qualification",
-    "Father's qualification",
-    "Mother's occupation",
-    "Father's occupation"
-]
-binary_features= [
-    "Displaced",
-    "Educational special needs",
-    "Debtor",
-    "Tuition fees up to date",
-    "Gender",
-    "Scholarship holder",
-    "International",
-    "Daytime/evening attendance"
-]
 
-continuous_feature = [
-    "Previous qualification (grade)",
-    "Admission grade",
-    "Curricular units 1st sem (grade)",
-    "Curricular units 2nd sem (grade)",
-    "Unemployment rate",
-    "Inflation rate",
-    "GDP",
-]
-grade_cols = [
-    "Curricular units 1st sem (grade)",
-    "Curricular units 2nd sem (grade)",
-]
 grades = X_train[grade_cols].to_numpy(dtype=float)
 fractional = ~np.isclose(grades, np.rint(grades), atol=1e-8, rtol=0)
 
@@ -1332,23 +1327,53 @@ with tab5:
             st.pyplot(fig)
             plt.close(fig)
             fig = px.scatter_3d(
-                    pareto_df,
-                    x="proximity",
-                    y="target_loss",
-                    z="sparsity",
-                    color="sparsity",
-                    color_continuous_scale="Viridis",
-                    labels={
-                        "proximity": "Gower-MAD proximity",
-                        "target_loss": "Target loss",
-                        "sparsity": "Sparsity",
-                    },
-                    title="Three-objective Pareto front",
-                )
+                valid_front,
+                x="proximity",
+                y="target_loss",
+                z="sparsity",
+                color="sparsity",
+                color_continuous_scale="Viridis",
+                hover_name="candidate",
+                labels={
+                    "proximity": "Proximity",
+                    "target_loss": "Target loss",
+                    "sparsity": "Sparsity",
+                },
+                title="Three-objective Pareto front",
+            )
 
-            fig.update_layout(scene_dragmode="orbit")
+            fig.update_traces(marker=dict(size=3, opacity=0.85))
 
-            st.plotly_chart(fig, use_container_width=True, key="pareto_3d_tab5")
+            axis_style = dict(
+                showbackground=True,
+                backgroundcolor="white",
+                showgrid=True,
+                gridcolor="#bdbdbd",
+                showline=True,
+                linecolor="#555555",
+                ticks="outside",
+                nticks=5,
+            )
+
+            fig.update_layout(
+                template="plotly_white",
+                height=620,
+                margin=dict(l=10, r=10, t=55, b=10),
+                scene=dict(
+                    xaxis=axis_style,
+                    yaxis=axis_style,
+                    zaxis=axis_style,
+                    aspectmode="cube",
+                    camera=dict(
+                        eye=dict(x=1.5, y=1.8, z=1.2),
+                        projection=dict(type="orthographic"),
+                    ),
+                ),
+            )
+
+            st.plotly_chart(fig, use_container_width=True)
+
+         
             st.subheader("Target-valid subset of the Pareto front")
             st.dataframe(valid_front,use_container_width=True)
             st.subheader("Feasible paths to Pareto candidates")
