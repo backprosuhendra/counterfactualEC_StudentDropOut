@@ -8,9 +8,10 @@ import shap
 import streamlit as st
 import plotly.express as px
 import networkx as nx
+import plotly.graph_objects as go
 
-
-
+from plotly.colors import sample_colorscale
+from scipy.sparse import issparse
 from sklearn.datasets import load_iris
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
@@ -113,12 +114,13 @@ st.set_page_config(
     layout="wide",
 )
 st.title("Counterfactual explanation for student dropout prediction")
-tab1,tab2,tab3,tab4,tab5, tab6, tab7 = st.tabs([
+tab1,tab2,tab3,tab4,tab5, tab6, tab7, tab8 = st.tabs([
     "Data",
     "Model",
     "SHAP Values",
     "Counterfactuals",
     "Multi-objective evaluation",
+    "Feasible Path Evaluation",
     "Performance",
     "Pareto Front Graphs"
     ])
@@ -203,7 +205,7 @@ instance_results = st.session_state["results_by_x0"].setdefault(x0_id, {})
 x0 = X_test.iloc[i]
 i_lama = int(ok[np.abs(proba_test[ok, 1] - 0.88).argmin()])
 
-pred_c = int(proba_test[i].argmax())
+pred_c = int(model.classes_[proba_test[i].argmax()])
 print("student feature:\n",x0.to_string())
 print("\n real label:", encoder.inverse_transform([y_test.iloc[i]])[0])
 print("probability: ", dict(zip(encoder.classes_,proba_test[i].round(3))))
@@ -717,40 +719,6 @@ domain = FeatureDomain(
     continuous_features=continuous_feature
 )
 
-# class CostumSampling(Sampling):
-#     def __init__(self,x0,actionable_mask,feature_std,increase_mask,decrease_mask,perturbation_scale=0.1):
-#         super().__init__()
-#         self.x0 = np.asarray(x0, dtype=float)
-#         self.actionable_mask = np.asarray(actionable_mask,dtype=bool)
-#         self.feature_std = np.asarray(feature_std, dtype=float)
-#         self.increase_mask = np.asarray(increase_mask, dtype=bool)
-#         self.decrease_mask = np.asarray(decrease_mask, dtype=bool)
-#         self.perturbation_scale = perturbation_scale
-        
-#     def _do(self,problem,n_samples, **kwargs):
-#         samples = np.tile(self.x0,(n_samples,1))
-#         for i in range(n_samples):
-#             for j in range(len(self.x0)):
-#                 if not self.actionable_mask[j]:
-#                     continue
-
-#                 std = self.feature_std[j]
-#                 if not np.isfinite(std) or std <= 0:
-#                     continue
-#                 delta = np.random.normal(
-#                     loc=0,
-#                     scale=self.perturbation_scale*std
-#                 )
-#                 if self.increase_mask[j]:
-#                     delta = abs(delta)
-#                 elif self.decrease_mask[j]:
-#                     delta = -abs(delta)
-#                 samples[i,j] += delta
-#                 # samples[i,j] += np.random.normal(
-#                 #     loc=0,
-#                 #     scale=self.perturbation_scale*std
-#                 # )
-#         return samples
 
 class CostumSampling(Sampling):
     def __init__(self, domain, perturbation_scale=0.1):
@@ -1394,6 +1362,157 @@ with tab5:
             st.dataframe(ranking[display_columns], use_container_width=True)
             st.write(f"Candidates with a feasible path: {ranking['has_feasible_path'].sum()}/{len(ranking)}")
 
+            # import plotly.graph_objects as go
+            # from plotly.colors import sample_colorscale
+            # from scipy.sparse import issparse
+
+            # st.subheader("Counterfactuals and feasible paths on the KNN graph")
+
+            # def project_to_knn_plot(scaled):
+            #     # The original PCA plot uses a dense feature matrix.
+            #     matrix = scaled.toarray() if issparse(scaled) else scaled
+            #     return pca.transform(matrix)[:, :2]
+
+            # train_scaled = preprocessing.transform(X_train)
+            # train_xy = project_to_knn_plot(train_scaled)
+
+            # x0_frame = x0.to_frame().T.loc[:, X_train.columns]
+            # x0_xy = project_to_knn_plot(preprocessing.transform(x0_frame))[0]
+
+            # fig = go.Figure()
+
+            # # Query the fitted training graph. With X omitted, sklearn excludes
+            # # each training row from its own neighbour list.
+            # neighbours = knn.kneighbors(n_neighbors=k, return_distance=False)
+            # edges = {
+            #     (min(i, int(j)), max(i, int(j)))
+            #     for i, row in enumerate(neighbours)
+            #     for j in row
+            # }
+
+            # edge_x, edge_y = [], []
+            # for i, j in edges:
+            #     edge_x.extend([train_xy[i, 0], train_xy[j, 0], None])
+            #     edge_y.extend([train_xy[i, 1], train_xy[j, 1], None])
+
+            # fig.add_trace(go.Scattergl(
+            #     x=edge_x, y=edge_y,
+            #     mode="lines",
+            #     name="Training KNN edges",
+            #     line=dict(color="rgba(100,110,120,0.12)", width=0.6),
+            #     hoverinfo="skip",
+            # ))
+
+            # # Match the class colours in your original KNN plot.
+            # train_labels = encoder.inverse_transform(
+            #     np.asarray(y_train).ravel().astype(int)
+            # )
+            # class_colours = {
+            #     "Dropout": "#4169D1",
+            #     "Enrolled": "#DF5555",
+            #     "Graduate": "#29996A",
+            # }
+            # for label, colour in class_colours.items():
+            #     mask = train_labels == label
+            #     fig.add_trace(go.Scattergl(
+            #         x=train_xy[mask, 0], y=train_xy[mask, 1],
+            #         mode="markers", name=label,
+            #         marker=dict(size=5, color=colour, opacity=0.6),
+            #         text=X_train.index[mask].astype(str),
+            #         hovertemplate="Training row %{text}<extra>%{fullData.name}</extra>",
+            #     ))
+
+            # if not valid_front.empty:
+            #     cf_frame = valid_front.loc[:, X_train.columns]
+            #     cf_scaled = preprocessing.transform(cf_frame)
+            #     cf_xy = project_to_knn_plot(cf_scaled)
+            #     cf_ids = valid_front["candidate"].astype(str).tolist()
+
+            #     # Apply the local plausibility criterion before PCA projection.
+            #     distances, _ = knn.kneighbors(cf_scaled, n_neighbors=k)
+            #     mean_distance = distances.mean(axis=1)
+            #     passes = mean_distance <= tau
+
+            #     colours = sample_colorscale(
+            #         "Turbo", np.linspace(0.05, 0.95, len(cf_ids)).tolist()
+            #     )
+            #     cf_position = {candidate: i for i, candidate in enumerate(cf_ids)}
+
+            #     # Draw only the paths returned by feasiblePath().
+            #     # Intermediate node IDs are integer positions in X_train.
+            #     reachable = ranking.loc[
+            #         ranking["has_feasible_path"], ["candidate", "feasible_path"]
+            #     ]
+            #     first_path = True
+            #     for row in reachable.itertuples(index=False):
+            #         candidate = str(row.candidate)
+            #         if candidate not in cf_position:
+            #             continue
+
+            #         i = cf_position[candidate]
+            #         nodes = row.feasible_path.split("→")
+            #         positions = [int(node.strip()) for node in nodes[1:-1]]
+            #         path_xy = np.vstack([x0_xy, train_xy[positions], cf_xy[i]])
+
+            #         fig.add_trace(go.Scatter(
+            #             x=path_xy[:, 0], y=path_xy[:, 1],
+            #             mode="lines",
+            #             name="Feasible paths", legendgroup="paths",
+            #             showlegend=first_path,
+            #             line=dict(color=colours[i], width=1.8),
+            #             text=[row.feasible_path] * len(path_xy),
+            #             hovertemplate="%{text}<extra></extra>",
+            #         ))
+            #         first_path = False
+
+            #     fig.add_trace(go.Scatter(
+            #         x=cf_xy[:, 0], y=cf_xy[:, 1],
+            #         mode="markers", name="Counterfactuals",
+            #         marker=dict(
+            #             size=10, color=colours,
+            #             symbol=["diamond" if ok else "x" for ok in passes],
+            #             line=dict(color="#222222", width=0.8),
+            #         ),
+            #         text=cf_ids,
+            #         customdata=list(zip(
+            #             mean_distance,
+            #             np.where(passes, "Pass", "Fail"),
+            #         )),
+            #         hovertemplate=(
+            #             "%{text}<br>Mean KNN distance: %{customdata[0]:.3f}"
+            #             "<br>Plausibility: %{customdata[1]}<extra></extra>"
+            #         ),
+            #     ))
+
+            #     st.write(
+            #         f"{passes.sum()} of {len(passes)} target-valid counterfactuals "
+            #         f"satisfy the KNN plausibility criterion "
+            #         f"(mean distance to {k} neighbours ≤ {tau:.3f})."
+            #     )
+
+            # fig.add_trace(go.Scatter(
+            #     x=[x0_xy[0]], y=[x0_xy[1]],
+            #     mode="markers+text", name="Original instance",
+            #     text=["x₀"], textposition="top right",
+            #     marker=dict(
+            #         symbol="star", size=18, color="#FFD54A",
+            #         line=dict(color="black", width=1.5),
+            #     ),
+            # ))
+
+            # variance = 100 * pca.explained_variance_ratio_[:2]
+            # fig.update_layout(
+            #     dragmode="zoom",
+            #     width=720,
+            #     height=720,
+            #     template="plotly_white",
+            #     title="Training KNN graph with counterfactuals and feasible paths",
+            #     xaxis_title=f"PC1 ({variance[0]:.1f}% explained variance)",
+            #     yaxis_title=f"PC2 ({variance[1]:.1f}% explained variance)",
+            # )
+            # fig.update_yaxes(scaleanchor="x", scaleratio=1)
+            # st.plotly_chart(fig, use_container_width=True)
+
             st.subheader("Feature changes from x0")
             selected_cf = st.selectbox("Candidate",range(len(pareto_df)),
                                       format_func=lambda j: pareto_df.iloc[j]["candidate"])
@@ -1407,6 +1526,337 @@ with tab5:
         st.dataframe(saved["history"],use_container_width=True)
 
 with tab6:
+    from sklearn.metrics.pairwise import euclidean_distances
+
+    st.subheader("Training profiles and counterfactuals within one step of x₀")
+
+    # Use the same fitted preprocessing and Euclidean metric as the KNN graph.
+    x0_frame = x0.to_frame().T.loc[:, X_train.columns]
+    x0_scaled = preprocessing.transform(x0_frame)
+
+    groups = [
+        ("Training profile", X_train, X_train.index),
+        ("Counterfactual", valid_front, valid_front["candidate"]),
+    ]
+
+    plot_frames = []
+    for point_type, frame, ids in groups:
+        if frame.empty:
+            continue
+
+        scaled = preprocessing.transform(frame.loc[:, X_train.columns])
+        distances = euclidean_distances(scaled, x0_scaled).ravel()
+
+        rows = pd.DataFrame({
+            "ID": np.asarray(ids).astype(str),
+            "Type": point_type,
+            "Distance from x₀": distances,
+            "Boundary": np.where(
+                distances <= max_edge_distance, "Inside", "Outside"
+            ),
+        })
+        rows["Distance percentile within group"] = (
+            rows["Distance from x₀"].rank(method="max", pct=True) * 100
+        )
+        plot_frames.append(rows)
+
+    distance_df = pd.concat(plot_frames, ignore_index=True)
+
+    import plotly.graph_objects as go
+    from plotly.colors import sample_colorscale
+
+    distance_fig = go.Figure()
+    x_col = "Distance from x₀"
+    y_col = "Distance percentile within group"
+
+    # Training profiles retain their inside/outside colours.
+    training = distance_df.loc[distance_df["Type"] == "Training profile"]
+    for boundary, colour in [("Inside", "#17826a"), ("Outside", "#C05621")]:
+        group = training.loc[training["Boundary"] == boundary]
+        if group.empty:
+            continue
+
+        distance_fig.add_trace(go.Scatter(
+            x=group[x_col],
+            y=group[y_col],
+            mode="markers",
+            name=f"Training · {boundary.lower()}",
+            text=group["ID"],
+            marker=dict(symbol="circle", size=5, color=colour, opacity=0.65),
+            hovertemplate=(
+                "Training profile %{text}<br>"
+                "Distance from x₀: %{x:.4f}<br>"
+                "Training percentile: %{y:.1f}%<extra></extra>"
+            ),
+        ))
+
+    # Assign one colour per candidate ID and keep a single CF legend entry.
+    cf = distance_df.loc[distance_df["Type"] == "Counterfactual"]
+    if not cf.empty:
+        ids = sorted(cf["ID"].unique())
+        colours = sample_colorscale(
+            "Turbo", np.linspace(0.05, 0.95, len(ids)).tolist()
+        )
+        colour_by_id = dict(zip(ids, colours))
+
+        distance_fig.add_trace(go.Scatter(
+            x=cf[x_col],
+            y=cf[y_col],
+            mode="markers",
+            name="Counterfactuals",
+            text=cf["ID"],
+            customdata=cf["Boundary"],
+            marker=dict(
+                symbol="diamond",
+                size=9,
+                color=cf["ID"].map(colour_by_id).tolist(),
+                line=dict(color="#333333", width=0.6),
+            ),
+            hovertemplate=(
+                "%{text}<br>"
+                "Distance from x₀: %{x:.4f}<br>"
+                "CF percentile: %{y:.1f}%<br>"
+                "%{customdata} distance limit<extra></extra>"
+            ),
+        ))
+
+    # x₀ has distance zero. Its baseline position is for display only.
+    distance_fig.add_trace(go.Scatter(
+        x=[0],
+        y=[0],
+        mode="markers+text",
+        name="Original instance",
+        text=["x₀"],
+        textposition="top right",
+        marker=dict(symbol="star", size=17, color="black"),
+        hovertemplate="Original instance x₀<br>Distance: 0<extra></extra>",
+    ))
+
+    distance_fig.add_vline(
+        x=float(max_edge_distance),
+        line_dash="dash",
+        line_color="#333333",
+        annotation_text=f"Maximum edge distance = {max_edge_distance:.3f}",
+        annotation_position="top right",
+    )
+    distance_fig.update_layout(
+        template="plotly_white",
+        title="Direct distance from x₀ to training profiles and counterfactuals",
+        xaxis_title=x_col,
+        yaxis_title=y_col,
+        yaxis_ticksuffix="%",
+    )
+    # feasiblePath uses integer positions in X_train for graph nodes.
+    # The plot uses X_train.index as the training profile's displayed ID.
+    training_points = training.set_index("ID")
+    cf_points = cf.set_index("ID")
+
+    reachable = ranking.loc[
+        ranking["has_feasible_path"], ["candidate", "feasible_path"]
+    ]
+
+    path_traces = []
+    for row in reachable.itertuples(index=False):
+        candidate = str(row.candidate)
+        if candidate not in cf_points.index:
+            continue
+
+        # Example: "x0 → 1681 → 203 → CF_12"
+        nodes = [node.strip() for node in row.feasible_path.split("→")]
+        path_x = [0.0]
+        path_y = [0.0]
+        path_labels = ["x₀"]
+
+        for node in nodes[1:-1]:
+            position = int(node)
+            profile_id = str(X_train.index[position])
+            point = training_points.loc[profile_id]
+
+            path_x.append(point[x_col])
+            path_y.append(point[y_col])
+            path_labels.append(f"Training profile {profile_id}")
+
+        endpoint = cf_points.loc[candidate]
+        path_x.append(endpoint[x_col])
+        path_y.append(endpoint[y_col])
+        path_labels.append(candidate)
+
+        path_traces.append(go.Scatter(
+            x=path_x,
+            y=path_y,
+            mode="lines",
+            name=f"Path to {candidate}",
+            legendgroup="feasible_paths",
+            showlegend=False,
+            line=dict(color=colour_by_id[candidate], width=1.6),
+            opacity=0.65,
+            text=path_labels,
+            hovertemplate=(
+                f"Path to {candidate}<br>"
+                "%{text}<br>Distance from x₀: %{x:.4f}<extra></extra>"
+            ),
+        ))
+
+    if path_traces:
+        # One legend entry toggles all paths. Draw lines behind the markers.
+        path_traces[0].update(name="Feasible paths", showlegend=True)
+        marker_count = len(distance_fig.data)
+        distance_fig.add_traces(path_traces)
+        distance_fig.data = (
+            distance_fig.data[marker_count:] + distance_fig.data[:marker_count]
+        )
+    else:
+        st.caption("No plotted counterfactual has a feasible path from x₀.")
+    st.plotly_chart(distance_fig, use_container_width=True)
+    st.subheader("Counterfactuals and feasible paths on the KNN graph")
+    def project_to_knn_plot(scaled):
+        # The original PCA plot uses a dense feature matrix.
+        matrix = scaled.toarray() if issparse(scaled) else scaled
+        return pca.transform(matrix)[:, :2]
+
+    train_scaled = preprocessing.transform(X_train)
+    train_xy = project_to_knn_plot(train_scaled)
+
+    x0_frame = x0.to_frame().T.loc[:, X_train.columns]
+    x0_xy = project_to_knn_plot(preprocessing.transform(x0_frame))[0]
+
+    fig = go.Figure()
+
+    # Query the fitted training graph. With X omitted, sklearn excludes
+    # each training row from its own neighbour list.
+    neighbours = knn.kneighbors(n_neighbors=k, return_distance=False)
+    edges = {
+        (min(i, int(j)), max(i, int(j)))
+        for i, row in enumerate(neighbours)
+        for j in row
+    }
+
+    edge_x, edge_y = [], []
+    for i, j in edges:
+        edge_x.extend([train_xy[i, 0], train_xy[j, 0], None])
+        edge_y.extend([train_xy[i, 1], train_xy[j, 1], None])
+
+    fig.add_trace(go.Scattergl(
+        x=edge_x, y=edge_y,
+        mode="lines",
+        name="Training KNN edges",
+        line=dict(color="rgba(100,110,120,0.12)", width=0.6),
+        hoverinfo="skip",
+    ))
+
+    # Match the class colours in your original KNN plot.
+    train_labels = encoder.inverse_transform(
+        np.asarray(y_train).ravel().astype(int)
+    )
+    class_colours = {
+        "Dropout": "#4169D1",
+        "Enrolled": "#DF5555",
+        "Graduate": "#29996A",
+    }
+    for label, colour in class_colours.items():
+        mask = train_labels == label
+        fig.add_trace(go.Scattergl(
+            x=train_xy[mask, 0], y=train_xy[mask, 1],
+            mode="markers", name=label,
+            marker=dict(size=5, color=colour, opacity=0.6),
+            text=X_train.index[mask].astype(str),
+            hovertemplate="Training row %{text}<extra>%{fullData.name}</extra>",
+        ))
+
+    if not valid_front.empty:
+        cf_frame = valid_front.loc[:, X_train.columns]
+        cf_scaled = preprocessing.transform(cf_frame)
+        cf_xy = project_to_knn_plot(cf_scaled)
+        cf_ids = valid_front["candidate"].astype(str).tolist()
+
+        # Apply the local plausibility criterion before PCA projection.
+        distances, _ = knn.kneighbors(cf_scaled, n_neighbors=k)
+        mean_distance = distances.mean(axis=1)
+        passes = mean_distance <= tau
+
+        colours = sample_colorscale(
+            "Turbo", np.linspace(0.05, 0.95, len(cf_ids)).tolist()
+        )
+        cf_position = {candidate: i for i, candidate in enumerate(cf_ids)}
+
+        # Draw only the paths returned by feasiblePath().
+        # Intermediate node IDs are integer positions in X_train.
+        reachable = ranking.loc[
+            ranking["has_feasible_path"], ["candidate", "feasible_path"]
+        ]
+        first_path = True
+        for row in reachable.itertuples(index=False):
+            candidate = str(row.candidate)
+            if candidate not in cf_position:
+                continue
+
+            i = cf_position[candidate]
+            nodes = row.feasible_path.split("→")
+            positions = [int(node.strip()) for node in nodes[1:-1]]
+            path_xy = np.vstack([x0_xy, train_xy[positions], cf_xy[i]])
+
+            fig.add_trace(go.Scatter(
+                x=path_xy[:, 0], y=path_xy[:, 1],
+                mode="lines",
+                name="Feasible paths", legendgroup="paths",
+                showlegend=first_path,
+                line=dict(color=colours[i], width=1.8),
+                text=[row.feasible_path] * len(path_xy),
+                hovertemplate="%{text}<extra></extra>",
+            ))
+            first_path = False
+
+        fig.add_trace(go.Scatter(
+            x=cf_xy[:, 0], y=cf_xy[:, 1],
+            mode="markers", name="Counterfactuals",
+            marker=dict(
+                size=10, color=colours,
+                symbol=["diamond" if ok else "x" for ok in passes],
+                line=dict(color="#222222", width=0.8),
+            ),
+            text=cf_ids,
+            customdata=list(zip(
+                mean_distance,
+                np.where(passes, "Pass", "Fail"),
+            )),
+            hovertemplate=(
+                "%{text}<br>Mean KNN distance: %{customdata[0]:.3f}"
+                "<br>Plausibility: %{customdata[1]}<extra></extra>"
+            ),
+        ))
+
+        st.write(
+            f"{passes.sum()} of {len(passes)} target-valid counterfactuals "
+            f"satisfy the KNN plausibility criterion "
+            f"(mean distance to {k} neighbours ≤ {tau:.3f})."
+        )
+
+    fig.add_trace(go.Scatter(
+        x=[x0_xy[0]], y=[x0_xy[1]],
+        mode="markers+text", name="Original instance",
+        text=["x₀"], textposition="top right",
+        marker=dict(
+            symbol="star", size=18, color="#FFD54A",
+            line=dict(color="black", width=1.5),
+        ),
+    ))
+
+    variance = 100 * pca.explained_variance_ratio_[:2]
+    fig.update_layout(
+        dragmode="zoom",
+        width=720,
+        height=720,
+        template="plotly_white",
+        title="Training KNN graph with counterfactuals and feasible paths",
+        xaxis_title=f"PC1 ({variance[0]:.1f}% explained variance)",
+        yaxis_title=f"PC2 ({variance[1]:.1f}% explained variance)",
+    )
+    fig.update_yaxes(scaleanchor="x", scaleratio=1)
+    st.plotly_chart(fig, use_container_width=True)
+    
+
+
+with tab7:
     experiments = instance_results.get("experiment_runs", [])
     results_df = pd.DataFrame([
         row
@@ -1493,7 +1943,7 @@ with tab6:
     )
 
 
-with tab7:
+with tab8:
     experiments = instance_results["experiment_runs"]
 
     if not experiments:
